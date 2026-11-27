@@ -1,7 +1,37 @@
-import cv2
-import mediapipe as mp
-import numpy as np
+import os
 import time
+import urllib.request
+import cv2
+import numpy as np
+import mediapipe as mp
+from mediapipe.tasks import python
+from mediapipe.tasks.python import vision
+
+MODEL_PATH = "hand_landmarker.task"
+MODEL_URL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+
+if not os.path.exists(MODEL_PATH):
+    print("Downloading hand tracking model (one-time setup)...")
+    urllib.request.urlretrieve(MODEL_URL, MODEL_PATH)
+    print("Download complete!")
+
+base_options = python.BaseOptions(model_asset_path=MODEL_PATH)
+options = vision.HandLandmarkerOptions(
+    base_options=base_options,
+    num_hands=1,
+    min_hand_detection_confidence=0.7,
+    min_hand_presence_confidence=0.7,
+    min_tracking_confidence=0.7
+)
+detector = vision.HandLandmarker.create_from_options(options)
+
+HAND_CONNECTIONS = [
+    (0,1),(1,2),(2,3),(3,4),
+    (0,5),(5,6),(6,7),(7,8),
+    (5,9),(9,10),(10,11),(11,12),
+    (9,13),(13,14),(14,15),(15,16),
+    (13,17),(17,18),(18,19),(19,20),(0,17)
+]
 
 class Button:
     def __init__(self, pos, width, height, value):
@@ -25,10 +55,6 @@ cap = cv2.VideoCapture(0)
 cap.set(3, 1280)
 cap.set(4, 720)
 
-mp_hands = mp.solutions.hands
-hands = mp_hands.Hands(max_num_hands=1, min_detection_confidence=0.8)
-mp_draw = mp.solutions.drawing_utils
-
 keys = [
     ["7", "8", "9", "*"],
     ["4", "5", "6", "-"],
@@ -47,7 +73,9 @@ last_click_time = 0
 while True:
     success, img = cap.read()
     if not success:
+        print("Could not access webcam. Check if another app is using it.")
         break
+
     img = cv2.flip(img, 1)
     h, w, _ = img.shape
 
@@ -56,22 +84,25 @@ while True:
     cv2.putText(img, equation[-14:], (765, 145), cv2.FONT_HERSHEY_PLAIN, 3, (20, 20, 20), 3)
 
     rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
-    results = hands.process(rgb)
+    mp_image = mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb)
+    result = detector.detect(mp_image)
 
     index_pos = None
     pinch_dist = 999
 
-    if results.multi_hand_landmarks:
-        hand_lms = results.multi_hand_landmarks[0]
-        mp_draw.draw_landmarks(img, hand_lms, mp_hands.HAND_CONNECTIONS)
+    if result.hand_landmarks:
+        hand_lms = result.hand_landmarks[0]
+        pts = [(int(lm.x * w), int(lm.y * h)) for lm in hand_lms]
 
-        idx_tip = hand_lms.landmark[8]
-        thm_tip = hand_lms.landmark[4]
-        ix, iy = int(idx_tip.x * w), int(idx_tip.y * h)
-        tx, ty = int(thm_tip.x * w), int(thm_tip.y * h)
+        for start, end in HAND_CONNECTIONS:
+            cv2.line(img, pts[start], pts[end], (255, 255, 255), 2)
+        for pt in pts:
+            cv2.circle(img, pt, 4, (0, 120, 255), cv2.FILLED)
+
+        ix, iy = pts[8]   # Index finger tip
+        tx, ty = pts[4]   # Thumb tip
         index_pos = (ix, iy)
         pinch_dist = np.hypot(ix - tx, iy - ty)
-
         cv2.circle(img, (ix, iy), 10, (0, 255, 0), cv2.FILLED)
 
     for btn in buttons:
